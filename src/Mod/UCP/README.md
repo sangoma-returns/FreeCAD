@@ -5,7 +5,7 @@ Analyze a selection through the Universal Compute Protocol Python SDK. Two read-
 ## What you need
 
 - A desktop with FreeCAD and private local storage. Tested with FreeCAD 1.0 on Linux and Python 3.12. The helper requires POSIX locks and owner-only files. Windows is unsupported. macOS has not been verified.
-- A trusted UCP broker origin, an approved Python SDK wheel and a five-minute pairing ticket for this installation. Ask the device operator for these. Install the software before requesting the ticket.
+- The [public UCP app client](https://github.com/general-distribution-co/.github/tree/main/ucp-sdk), a trusted broker origin and a five-minute pairing ticket. Install the software first, then request the origin and ticket from your device operator.
 - For real GENRL machines the operator needs a funded, authorised device and approved CPU packages. **Submitting work can spend credits.** Pairing and checking the allowance are free. The broker handles the wallet session, provider access and machine shutdown.
 
 ## Install the workbench
@@ -16,24 +16,24 @@ Use one copy only. If your build already includes **UCP Compute**, skip this ste
 
 Use Python 3.11 or newer in a separate environment. FreeCAD starts the helper with that interpreter. Its embedded Python needs no additional packages.
 
-The SDK repository is private. The following commands work with the wheel supplied by your operator, even without repository access. Verify its SHA-256 against the value supplied over a trusted channel before installing it. The example uses the tested version 0.3.0.dev7 and assumes pip can download its dependencies.
+The app client is public. The commands below install a reviewed development snapshot, version 0.3.0.dev7, directly from GitHub. Use a fresh environment to keep the app separate from any operator tools. No GitHub account or wallet credentials are required for installation.
 
 ```sh
 umask 077
-python3 -m venv "$HOME/.venvs/freecad-ucp"
-export FREECAD_UCP_PYTHON="$HOME/.venvs/freecad-ucp/bin/python"
-"$FREECAD_UCP_PYTHON" -m pip install "$HOME/Downloads/ucp_working_group_client-0.3.0.dev7-py3-none-any.whl"
-"$FREECAD_UCP_PYTHON" -I -c 'from ucp_v03 import DeviceClient, geometry; from importlib.metadata import version; print(version("ucp-working-group-client"))'
+python3 -m venv "$HOME/.venvs/freecad-ucp-app"
+export FREECAD_UCP_PYTHON="$HOME/.venvs/freecad-ucp-app/bin/python"
+"$FREECAD_UCP_PYTHON" -m pip install "https://github.com/general-distribution-co/.github/archive/0d1b0d2d3ce0e470f03f1e6de024789d30826a4d.zip#subdirectory=ucp-sdk"
+"$FREECAD_UCP_PYTHON" -I -c 'from ucp_v03 import DeviceClient, geometry; from importlib.metadata import version; print(version("genrl-ucp-client"))'
 ```
 
-With authorised source access you can install from the UCP repository root using `"$FREECAD_UCP_PYTHON" -m pip install .` instead of the wheel.
+For a no-cost client check before pairing, follow the [local example](https://github.com/general-distribution-co/.github/tree/main/ucp-sdk#try-it-locally). It uses simulated replies. To run actual FreeCAD reports you need a broker that offers the selected workloads.
 
 ## Launch FreeCAD
 
 Set the interpreter and origin every time you start FreeCAD or add them to your launcher. Quit any running instance first. For the **funded reference broker on the same computer** using its default port, run the following.
 
 ```sh
-export FREECAD_UCP_PYTHON="$HOME/.venvs/freecad-ucp/bin/python"
+export FREECAD_UCP_PYTHON="$HOME/.venvs/freecad-ucp-app/bin/python"
 export FREECAD_UCP_ORIGIN=http://127.0.0.1:22448
 export FREECAD_UCP_LAB=1
 freecad
@@ -43,7 +43,7 @@ freecad
 
 ## Approve the installation
 
-**Operator only.** Follow the [UCP operator guide](https://github.com/general-distribution-co/ucp/blob/main/docs/FREECAD.md) with repository access. Start the broker with Fieldkit and the built `cad-inspect` package for all three reports. From the UCP checkout in a second terminal, use the enrolled device state path and a unique installation label.
+**Operator only.** The following steps use the private deployment. Desktop users can [skip to pairing](#pair-and-run). Follow the [UCP operator guide](https://github.com/general-distribution-co/ucp/blob/main/docs/FREECAD.md) with repository access. Start the broker with Fieldkit and the built `cad-inspect` package for all three reports. From the UCP checkout in a second terminal, use the enrolled device state path and a unique installation label.
 
 ```sh
 umask 077
