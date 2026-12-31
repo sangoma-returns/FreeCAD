@@ -133,6 +133,33 @@ class Connection(unittest.IsolatedAsyncioTestCase):
                 status.assert_awaited_once_with(lost["id"], max_units=12)
             submit.assert_awaited_once()
 
+    async def test_pending_uses_sdk_wait_and_one_submission(self):
+        pending = dict(state="pending", reference="ref")
+        reply = dict(artifact("order.json", ["0"]), state="succeeded", reference="ref", receipt={})
+        with patch.object(DeviceClient, "submit", return_value=pending) as submit:
+            with patch.object(DeviceClient, "wait", return_value=reply) as wait:
+                result = await bridge.dispatch(self.folder, self.submit)
+        self.assertEqual(result["report"], ["Body"])
+        self.assertEqual(wait.await_args.args[0], submit.await_args.kwargs["request_id"])
+        self.assertEqual(wait.await_args.kwargs["max_units"], 12)
+        submit.assert_awaited_once()
+        self.assertFalse((self.folder / "pending.json").exists())
+
+    async def test_mesh_upload_has_no_names_or_persisted_geometry(self):
+        verts = [(0, 0, 0), (1, 0, 0), (0, 1, 0), (0, 0, 1)]
+        faces = [(2, 1, 0), (0, 1, 3), (1, 2, 3), (0, 3, 2)]
+        task = dict(workload=tasks.INSPECT, meshes=[(verts, faces)], names=["Private"])
+        with patch.object(DeviceClient, "submit", side_effect=TimeoutError) as submit:
+            result = await bridge.dispatch(self.folder, dict(self.submit, task=task))
+        self.assertEqual(result["state"], "pending")
+        self.assertNotIn("Private", str(submit.await_args.kwargs))
+        self.assertNotIn("meshes", (self.folder / "pending.json").read_text())
+        payload = dict(parts=[dict(area_mm2=2.366, volume_mm3=1 / 6)], pairs=[])
+        reply = dict(artifact("inspection.json", payload), state="succeeded", reference="x", receipt={})
+        with patch.object(DeviceClient, "status", return_value=reply):
+            result = await bridge.dispatch(self.folder, dict(action="status"))
+        self.assertEqual(result["report"]["names"], ["Private"])
+
     def test_large_private_snapshot(self):
         path = self.folder / "pending.json"
         task = tasks.snapshot(tasks.ORDER, [obj(f"Item{i}") for i in range(5000)])

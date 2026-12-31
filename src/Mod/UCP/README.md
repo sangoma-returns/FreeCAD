@@ -1,13 +1,13 @@
 # UCP Compute for FreeCAD
 
-Analyze a selection through the Universal Compute Protocol Python SDK. Two read-only reports use the Fieldkit package contracts. The device broker selects an eligible provider by cost. Neither report requires a GPU or a Genrl API key. Opening the workbench does not send data.
+Analyze a selection through the Universal Compute Protocol Python SDK. Two read-only reports use Fieldkit and an optional third sends geometry to the UCP cad-inspect package. The device broker selects an eligible provider by cost. These reports do not require a GPU or a Genrl API key. Opening the workbench does not send data.
 
 ## Install
 
 Use a Linux or macOS account with private local storage. FreeCAD runs the SDK in an isolated Python process so its embedded Python needs no new packages. The helper uses POSIX locks and owner-only files. The tested host is Linux with FreeCAD 1.0 and Python 3.12.
 
 1. Build the fork with the GUI enabled or copy this UCP folder to the Mod directory in FreeCAD’s user data folder. Run `App.getUserAppDataDir()` in the FreeCAD Python console to locate it. The installed path ends in `Mod/UCP/InitGui.py`. Use one installation only.
-2. Install the SDK with Python 3.11 or newer. From an authorized checkout of the Universal Compute Protocol SDK run the commands below. The tested version is `ucp-working-group-client 0.3.0.dev6`. You can substitute the supplied wheel path for the dot on the install line.
+2. Install the SDK with Python 3.11 or newer. From an authorized checkout of the Universal Compute Protocol SDK run the commands below. The tested version is `ucp-working-group-client 0.3.0.dev7`. You can substitute the supplied wheel path for the dot on the install line.
 3. Set the two environment variables in the shell or launcher that starts FreeCAD. Replace the example HTTPS origin with your trusted device broker’s exact origin, without a trailing slash.
 
 ```sh
@@ -37,9 +37,13 @@ Transfer just the ticket privately to the desktop and ensure it has mode 0600. R
 
 **Solid volume summary** sends up to 1,000 positive integers derived from whole-object volumes. A common power-of-ten step in mm³ keeps each integer within the package limit. Each volume is rounded to the nearest step. The total sums the rounded values, counting overlaps and parent/child selections independently. Select only the solids you intend to count. No document files, paths, shapes or object labels are sent. Even anonymous graph structure and measured volumes may be sensitive.
 
+**Solid interference and area (mesh)** requires the broker operator to install the UCP package in `examples/cad-inspect` and explicitly include `cad-inspect` in the approval ticket. Existing approvals keep their original permissions. Select up to 32 top-level solids in one coordinate frame. The workbench tessellates copies with 0.05 mm deflection and shows the vertex and triangle counts before submission. This option shares reconstructable 3D surface geometry and positions with the broker and worker. Only approve it for designs you can share.
+
+The UCP worker measures each part and computes pairwise intersections. Surface tessellation introduces error, particularly on curved faces. Zero mesh overlap does not certify clearance or manufacturing tolerances. Use an exact solid check for critical fits. Open, excessively large or unsupported meshes may be rejected.
+
 ## Recovery and storage
 
-The SDK checks the broker response, ID and receipt ceiling. The workbench checks the artifact length and independently verifies the order or all four summary values. A job ID and immutable snapshot are saved before submission. There is no automatic replacement job. A pending record blocks further spending until recovery. After a timeout, wait and use **Check Job**. If a request remains unknown, have the operator reconcile the UUID before moving the pending record aside. A failure or review may still involve a charge.
+The SDK checks the broker response, ID and receipt ceiling. The workbench checks the artifact length and independently verifies the order or all four summary values. The workbench saves a job ID and the local data needed to interpret the result before submission. It omits mesh bytes from the recovery file. There is no automatic replacement job. A pending record blocks further spending until recovery. The SDK follows the original request automatically for up to 20 minutes and shows the available job stage. After a longer wait or an app restart, use **Check Job**. If a request remains unknown, have the operator reconcile the UUID before moving the pending record aside. A failure or review may still involve a charge.
 
 The OS account owns `~/.freecad-ucp` (0700). Its permission, pending snapshot, and last report are private files (0600). The grant is bound to its broker. Use **Disconnect** to revoke it and remove the last report before changing profiles. For an already revoked grant, first reconcile outstanding jobs with the operator, then remove the stale local profile. Do not share this directory or include it in support logs.
 

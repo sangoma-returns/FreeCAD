@@ -38,7 +38,11 @@ def save(path, value):
         os.close(directory)
 
 
-async def compute(client, job, submit):
+def progress(phase):
+    print(json.dumps({"phase": phase}), file=sys.stderr, flush=True)
+
+
+async def compute(client, job, submit, arguments=None):
     task = job["task"]
     rid, cap = job["id"], job["cap"]
     if submit:
@@ -48,13 +52,13 @@ async def compute(client, job, submit):
             max_units=cap,
             objective="cost",
             maxOutputBytes=1048576,
-            **wire_arguments(task),
+            **arguments,
         )
     else:
         reply = await client.status(rid, max_units=cap)
-    while reply["state"] == "pending":
-        await asyncio.sleep(0.5)
-        reply = await client.status(rid, max_units=cap)
+    if reply["state"] == "pending":
+        progress(reply.get("phase", "pending"))
+        reply = await client.wait(rid, max_units=cap, on_progress=progress)
     result = dict(state=reply["state"], id=rid, reference=reply["reference"])
     if reply["state"] != "succeeded":
         return dict(result, error=reply["error"])
@@ -91,10 +95,17 @@ async def dispatch(folder, request):
         (folder / "last.json").unlink(missing_ok=True)
         return dict(state="disconnected")
 
+    arguments = None
     if action == "submit":
         if pending.exists():
             return dict(error="CHECK_JOB_FIRST")
         job = dict(task=request["task"], cap=request["cap"], id=str(uuid4()))
+        try:
+            arguments = wire_arguments(job["task"])
+        except (ImportError, ValueError):
+            return dict(error="INVALID_SNAPSHOT")
+        # Recovery only uses GET. Never journal the mesh or replay the upload.
+        job["task"].pop("meshes", None)
         save(pending, job)
     elif action == "status":
         if not pending.exists():
@@ -105,7 +116,9 @@ async def dispatch(folder, request):
         raise ValueError("action")
 
     try:
-        result = await asyncio.wait_for(compute(client, job, action == "submit"), 75)
+        result = await compute(client, job, action == "submit", arguments)
+    except TimeoutError:
+        return dict(state="pending", id=job["id"])
     except Problem as error:
         # An admission rejection has no journal entry at the broker. Never
         # discard an ambiguous outcome or send another POST during recovery.

@@ -8,6 +8,7 @@ from graphlib import TopologicalSorter
 
 ORDER = "build-order"
 VOLUME = "statistics"
+INSPECT = "cad-inspect"
 
 
 def snapshot(workload, selection):
@@ -15,6 +16,30 @@ def snapshot(workload, selection):
         raise ValueError("selection")
     if workload == ORDER:
         return _dependencies(selection)
+    if workload == INSPECT:
+        if len(selection) > 32:
+            raise ValueError("too many parts")
+        meshes = []
+        size = 4
+        for obj in selection:
+            # Reject ambiguous instance coordinates instead of testing the wrong placement.
+            if (
+                obj.Document != selection[0].Document
+                or obj.getParentGeoFeatureGroup() is not None
+                or obj.isDerivedFrom("App::Link")
+                or not obj.isValid()
+                or "Touched" in obj.State
+                or not hasattr(obj, "Shape")
+                or len(obj.Shape.Solids) != 1
+                or not obj.Shape.isValid()
+            ):
+                raise ValueError("select top-level solids")
+            vertices, faces = obj.Shape.copy().tessellate(0.05)
+            size += 8 + len(vertices) * 24 + len(faces) * 12
+            if size > 1048576:
+                raise ValueError("geometry too large")
+            meshes.append(([(p.x, p.y, p.z) for p in vertices], faces))
+        return dict(workload=INSPECT, meshes=meshes, names=[o.Name for o in selection])
     if workload != VOLUME or len(selection) > 1000:
         raise ValueError("workload or size")
 
@@ -73,6 +98,15 @@ def _dependencies(selection):
 
 
 def wire_arguments(task):
+    if task["workload"] == INSPECT:
+        from ucp_v03.geometry import encode
+
+        return dict(
+            inputs={},
+            files={"parts.bin": encode(task["meshes"])},
+            outputFiles=["inspection.json"],
+            runtimeLimitMs=60000,
+        )
     if task["workload"] == ORDER:
         data = json.dumps(task["graph"], separators=(",", ":")).encode()
         return dict(inputs={}, files={"graph.json": data}, outputFiles=["order.json"])
@@ -83,11 +117,15 @@ def wire_arguments(task):
 
 def verify(task, reply):
     """Check the worker artifact after DeviceClient validates the receipt and charge."""
-    name = wire_arguments(task)["outputFiles"][0]
+    name = "inspection.json" if task["workload"] == INSPECT else wire_arguments(task)["outputFiles"][0]
     data = reply["files"][name]
     size = reply["output"]["bytes"]
     if set(reply["files"]) != {name} or type(size) is not int or size != len(data):
         raise ValueError("attachment")
+    if task["workload"] == INSPECT:
+        from ucp_v03.geometry import inspection
+
+        return dict(inspection(data, len(task["names"])), names=task["names"])
     result = json.loads(data)
     if task["workload"] == ORDER:
         graph = task["graph"]

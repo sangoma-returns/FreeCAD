@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: LGPL-2.1-or-later
-"""FreeCAD UI for two private, read-only selection reports."""
+"""FreeCAD UI for private, read-only selection reports."""
 
 import json
 import os
@@ -14,7 +14,7 @@ try:
 except ImportError:  # FreeCAD's PySide compatibility module on Qt 5
     from PySide import QtGui as QtWidgets
 
-from ucp_tasks import ORDER, VOLUME, snapshot
+from ucp_tasks import INSPECT, ORDER, VOLUME, snapshot
 
 translate = App.Qt.translate
 HERE = Path(__file__).resolve().parent
@@ -22,6 +22,8 @@ HERE = Path(__file__).resolve().parent
 
 def format_reply(reply):
     state = reply.get("state")
+    if state == "pending":
+        return translate("UCP", "Result pending. Use Check Job to resume this request.")
     if state == "paired":
         return translate("UCP", "Paired. Check the plan allowance before submitting a job.")
     if state == "disconnected":
@@ -32,7 +34,23 @@ def format_reply(reply):
         ).format(**reply["balance"])
     if state == "succeeded":
         report = reply["report"]
-        if isinstance(report, list):
+        if isinstance(report, dict) and "parts" in report:
+            names = report["names"]
+            lines = [translate("UCP", "Mesh inspection (approximate)")]
+            for name, part in zip(names, report["parts"]):
+                lines.append(
+                    translate("UCP", "{0} · {1:.3f} mm³ · {2:.3f} mm²").format(
+                        name, part["volume_mm3"], part["area_mm2"]
+                    )
+                )
+            for pair in report["pairs"]:
+                lines.append(
+                    translate("UCP", "{0} / {1} · overlap {2:.6g} mm³").format(
+                        names[pair["a"]], names[pair["b"]], pair["overlap_mm3"]
+                    )
+                )
+            summary = "\n".join(lines)
+        elif isinstance(report, list):
             summary = (
                 translate("UCP", "Dependency order")
                 + "\n"
@@ -57,6 +75,8 @@ def format_reply(reply):
             ).format(**reply["receipt"])
         )
     code = reply["error"]
+    if code == "INVALID_SNAPSHOT":
+        return translate("UCP", "Check the UCP SDK version and select closed, watertight solids.")
     if code == "CHECK_JOB_FIRST":
         return translate("UCP", "A previous job is unresolved. Use Check Job to recover it.")
     if code == "PAIR_FIRST":
@@ -91,6 +111,10 @@ class ComputeDialog(QtWidgets.QDialog):
         self.setWindowTitle(translate("UCP", "UCP Compute"))
         self.resize(520, 390)
         self.process = None
+        self.elapsed = QtCore.QElapsedTimer()
+        self.clock = QtCore.QTimer(self)
+        self.clock.setInterval(1000)
+        self.clock.timeout.connect(self.show_progress)
         self.origin = os.environ.get("FREECAD_UCP_ORIGIN", "")
         self.python = os.environ.get("FREECAD_UCP_PYTHON", "")
         layout = QtWidgets.QVBoxLayout(self)
@@ -110,6 +134,7 @@ class ComputeDialog(QtWidgets.QDialog):
         self.workload = QtWidgets.QComboBox()
         self.workload.addItem(translate("UCP", "Object dependency order"), ORDER)
         self.workload.addItem(translate("UCP", "Solid volume summary"), VOLUME)
+        self.workload.addItem(translate("UCP", "Solid interference and area (mesh)"), INSPECT)
         form.addRow(translate("UCP", "Report"), self.workload)
         self.cap = QtWidgets.QSpinBox()
         self.cap.setRange(0, 1_000_000)
@@ -180,6 +205,11 @@ class ComputeDialog(QtWidgets.QDialog):
         try:
             task = snapshot(workload, selection)
         except (ValueError, RuntimeError, OverflowError):
+            if workload == INSPECT:
+                self.output.setPlainText(
+                    translate("UCP", "Select up to 32 valid, recomputed top-level solids within 1 MiB.")
+                )
+                return
             self.output.setPlainText(
                 translate(
                     "UCP",
@@ -193,7 +223,17 @@ class ComputeDialog(QtWidgets.QDialog):
             )
             return
 
-        if workload == ORDER:
+        if workload == INSPECT:
+            note = translate(
+                "UCP",
+                "Send the full surface geometry and positions of {0} parts as triangle meshes? "
+                "The provider can reconstruct the shapes. Results are approximate.",
+            ).format(len(task["meshes"]))
+            payload = [
+                {"vertices": len(points), "triangles": len(faces)}
+                for points, faces in task["meshes"]
+            ]
+        elif workload == ORDER:
             note = translate(
                 "UCP",
                 "Send the dependency links for {0} objects, including prerequisites. Object names remain local.",
@@ -227,6 +267,11 @@ class ComputeDialog(QtWidgets.QDialog):
         self.controls.setEnabled(False)
         self.output.setPlainText(translate("UCP", "Contacting the compute broker…"))
         self.process = QtCore.QProcess(self)
+        if action in ("submit", "status"):
+            self.stage = translate("UCP", "Contacting UCP")
+            self.elapsed.start()
+            self.clock.start()
+            self.process.readyReadStandardError.connect(self.read_progress)
         self.process.finished.connect(self.process_finished)
         self.process.errorOccurred.connect(self.failed)
         env = QtCore.QProcessEnvironment.systemEnvironment()
@@ -236,6 +281,35 @@ class ComputeDialog(QtWidgets.QDialog):
         if self.process is not None:
             self.process.write(json.dumps(dict(action=action, **kwargs)).encode())
             self.process.closeWriteChannel()
+
+    def read_progress(self):
+        if self.process is None:
+            return
+        self.process.setReadChannel(QtCore.QProcess.StandardError)
+        while self.process.canReadLine():
+            try:
+                phase = json.loads(bytes(self.process.readLine()))["phase"]
+            except (ValueError, TypeError, KeyError):
+                continue
+            if phase in ("provisioning", "booting", "allocated"):
+                self.stage = translate("UCP", "Provisioning compute")
+            elif phase in ("dispatching", "validating", "claimed", "prepared"):
+                self.stage = translate("UCP", "Starting worker")
+            elif phase in ("closing", "released"):
+                self.stage = translate("UCP", "Releasing compute and verifying the receipt")
+            elif phase in ("admitting", "preparing"):
+                self.stage = translate("UCP", "Checking the request")
+            else:
+                self.stage = translate("UCP", "Waiting for the result")
+            self.show_progress()
+        self.process.setReadChannel(QtCore.QProcess.StandardOutput)
+
+    def show_progress(self):
+        self.output.setPlainText(
+            translate("UCP", "{0} · {1} s\nChecking automatically…").format(
+                self.stage, self.elapsed.elapsed() // 1000
+            )
+        )
 
     def failed(self, *args):
         if self.process is None:
@@ -268,6 +342,7 @@ class ComputeDialog(QtWidgets.QDialog):
         self.complete(message)
 
     def complete(self, message):
+        self.clock.stop()
         self.output.setPlainText(message)
         self.process.deleteLater()
         self.process = None
